@@ -92,9 +92,14 @@ float polygonOffset_units = 10.0f;
 // SSAO
 ///////////////////////////////////////////////////////////////////////////////
 FboInfo ssaoFB;
+FboInfo ssaoResultFB;
 int ssaoResolution = 1024;
 int ssaoClampMode = ClampMode::Edge;
 bool ssaoClampBorderShadowed = false;
+int ssaoNumberOfSamples = 32;
+float ssaoSampleRadius = 2.0f;
+bool useSSAO = true;
+bool showSSAOPreview = false;
 
 ///////////////////////////////////////////////////////////////////////////////
 // Camera parameters.
@@ -189,6 +194,7 @@ void initialize()
 
 	shadowMapFB.resize(shadowMapResolution, shadowMapResolution);
 	ssaoFB.resize(ssaoResolution, ssaoResolution);
+	ssaoResultFB.resize(ssaoResolution, ssaoResolution);
 	glBindTexture(GL_TEXTURE_2D, shadowMapFB.depthBuffer);
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_FUNC, GL_LEQUAL);
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_MODE, GL_COMPARE_REF_TO_TEXTURE);
@@ -249,6 +255,11 @@ void drawScene(GLuint currentShaderProgram,
 	labhelper::setUniformSlow(currentShaderProgram, "useSoftFalloff", useSoftFalloff ? 1 : 0);
 	labhelper::setUniformSlow(currentShaderProgram, "spotInnerAngle", std::cos(radians(innerSpotlightAngle))); 
 	labhelper::setUniformSlow(currentShaderProgram, "spotOuterAngle", std::cos(radians(outerSpotlightAngle)));
+	if(currentShaderProgram == shaderProgram)
+	{
+		labhelper::setUniformSlow(currentShaderProgram, "useSSAO", useSSAO ? 1 : 0);
+		labhelper::setUniformSlow(currentShaderProgram, "projectionMatrix", projectionMatrix);
+	}
 
 
 	// Environment
@@ -358,29 +369,17 @@ void display(void)
 	screen.m_emission_texture.gl_id = shadowMapFB.colorTextureTargets[0];
 
 	///////////////////////////////////////////////////////////////////////////
-	// SSAO Pass
+	// SSAO passes
 	///////////////////////////////////////////////////////////////////////////
-
-	// bind the SSAO FBO
-	glBindFramebuffer(GL_FRAMEBUFFER, ssaoFB.framebufferId);
-	
-	// set its viewport
-	glViewport(0, 0, ssaoFB.width, ssaoFB.height);
-	glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-
-	// call drawScene with the SSAO program
-	drawScene(ssaoInputShaderProgram, viewMatrix, projMatrix, lightViewMatrix, lightProjMatrix);
-
-	
-
-	// restore framebuffer 0 and window viewport
-	glBindFramebuffer(GL_FRAMEBUFFER, 0);
-	glViewport(0, 0, windowWidth, windowHeight);
-
-	// Set false to skip this debug preview and render the normal scene below.
-	const bool showSSAODepthDebug = true;
-	if(showSSAODepthDebug)
+	if(useSSAO || showSSAOPreview)
 	{
+		glBindFramebuffer(GL_FRAMEBUFFER, ssaoFB.framebufferId);
+		glViewport(0, 0, ssaoFB.width, ssaoFB.height);
+		glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+		drawScene(ssaoInputShaderProgram, viewMatrix, projMatrix, lightViewMatrix, lightProjMatrix);
+
+		glBindFramebuffer(GL_FRAMEBUFFER, ssaoResultFB.framebufferId);
+		glViewport(0, 0, ssaoResultFB.width, ssaoResultFB.height);
 		glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 		glUseProgram(ssaoOutputShaderProgram);
 		glActiveTexture(GL_TEXTURE0);
@@ -388,7 +387,29 @@ void display(void)
 		glActiveTexture(GL_TEXTURE1);
 		glBindTexture(GL_TEXTURE_2D, ssaoFB.colorTextureTargets[0]);
 		glActiveTexture(GL_TEXTURE0);
+		labhelper::setUniformSlow(ssaoOutputShaderProgram, "projectionMatrix", projMatrix);
 		labhelper::setUniformSlow(ssaoOutputShaderProgram, "inverseProjectionMatrix", inverse(projMatrix));
+		labhelper::setUniformSlow(ssaoOutputShaderProgram, "nof_samples", ssaoNumberOfSamples);
+		labhelper::setUniformSlow(ssaoOutputShaderProgram, "hemisphere_radius", ssaoSampleRadius);
+		labhelper::drawFullScreenQuad();
+	}
+
+	glBindFramebuffer(GL_FRAMEBUFFER, 0);
+	glViewport(0, 0, windowWidth, windowHeight);
+	glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+
+	if(showSSAOPreview)
+	{
+		glUseProgram(ssaoOutputShaderProgram);
+		glActiveTexture(GL_TEXTURE0);
+		glBindTexture(GL_TEXTURE_2D, ssaoFB.depthBuffer);
+		glActiveTexture(GL_TEXTURE1);
+		glBindTexture(GL_TEXTURE_2D, ssaoFB.colorTextureTargets[0]);
+		glActiveTexture(GL_TEXTURE0);
+		labhelper::setUniformSlow(ssaoOutputShaderProgram, "projectionMatrix", projMatrix);
+		labhelper::setUniformSlow(ssaoOutputShaderProgram, "inverseProjectionMatrix", inverse(projMatrix));
+		labhelper::setUniformSlow(ssaoOutputShaderProgram, "nof_samples", ssaoNumberOfSamples);
+		labhelper::setUniformSlow(ssaoOutputShaderProgram, "hemisphere_radius", ssaoSampleRadius);
 		labhelper::drawFullScreenQuad();
 	}
 	else
@@ -396,6 +417,8 @@ void display(void)
 		drawBackground(viewMatrix, projMatrix);
 		glActiveTexture(GL_TEXTURE10);
 		glBindTexture(GL_TEXTURE_2D, shadowMapFB.depthBuffer);
+		glActiveTexture(GL_TEXTURE9);
+		glBindTexture(GL_TEXTURE_2D, ssaoResultFB.colorTextureTargets[0]);
 		glActiveTexture(GL_TEXTURE0);
 		drawScene(shaderProgram, viewMatrix, projMatrix, lightViewMatrix, lightProjMatrix);
 		debugDrawLight(viewMatrix, projMatrix, vec3(lightPosition));
@@ -521,6 +544,10 @@ void gui()
 	ImGui::RadioButton("Clamp to border", &shadowMapClampMode, ClampMode::Border);
 	ImGui::Checkbox("Border as shadow", &shadowMapClampBorderShadowed);
 	ImGui::Checkbox("Use hardware PCF", &useHardwarePCF);
+	ImGui::Checkbox("Use SSAO", &useSSAO);
+	ImGui::Checkbox("Preview SSAO", &showSSAOPreview);
+	ImGui::SliderInt("SSAO samples", &ssaoNumberOfSamples, 1, 128);
+	ImGui::SliderFloat("SSAO sample radius", &ssaoSampleRadius, 0.1f, 10.0f, "%.2f");
 	ImGui::Text("Application average %.3f ms/frame (%.1f FPS)", 1000.0f / ImGui::GetIO().Framerate,
 	            ImGui::GetIO().Framerate);
 	// ----------------------------------------------------------

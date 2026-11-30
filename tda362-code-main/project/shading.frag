@@ -24,6 +24,9 @@ layout(binding = 6) uniform sampler2D environmentMap;
 layout(binding = 7) uniform sampler2D irradianceMap;
 layout(binding = 8) uniform sampler2D reflectionMap;
 uniform float environment_multiplier;
+layout(binding = 9) uniform sampler2D ssaoTexture;
+uniform int useSSAO = 0;
+uniform mat4 projectionMatrix;
 
 ///////////////////////////////////////////////////////////////////////////////
 // Light source
@@ -141,6 +144,13 @@ vec3 calculateDirectIllumiunation(vec3 wo, vec3 n, vec3 base_color)
 vec3 calculateIndirectIllumination(vec3 wo, vec3 n, vec3 base_color)
 {
 	vec3 indirect_illum = vec3(0.f);
+	float ssao = 1.0;
+	if(useSSAO == 1)
+	{
+		vec4 clipPosition = projectionMatrix * vec4(viewSpacePosition, 1.0);
+		vec2 screenUV = clipPosition.xy / clipPosition.w * 0.5 + 0.5;
+		ssao = texture(ssaoTexture, screenUV).r;
+	}
 
 	// Calculate the world-space position of this fragment on the near plane
 	vec3 nws = vec3(viewInverse * vec4(-n, 0.0f));
@@ -179,7 +189,7 @@ vec3 calculateIndirectIllumination(vec3 wo, vec3 n, vec3 base_color)
 	vec3 dielectric_term =  F * Li + (1.0f-F) * diffuse_term;
 	vec3 metal_term = F * base_color * Li;
 
-	indirect_illum = material_metalness * metal_term + (1.0f-material_metalness) * dielectric_term;
+	indirect_illum = (material_metalness * metal_term + (1.0f-material_metalness) * dielectric_term) * ssao;
 	return indirect_illum;
 }
 
