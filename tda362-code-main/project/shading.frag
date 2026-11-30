@@ -49,6 +49,18 @@ in vec3 viewSpacePosition;
 uniform mat4 viewInverse;
 uniform vec3 viewSpaceLightPosition;
 
+// Shadow mapping
+// in vec4 shadowMapCoord;
+layout(binding = 10) uniform sampler2DShadow shadowMapTex;
+
+uniform vec3 viewSpaceLightDir;
+uniform float spotOuterAngle;
+uniform float spotInnerAngle;
+uniform int useSpotLight;
+uniform int useSoftFalloff;
+
+in vec4 shadowMapCoord;
+
 ///////////////////////////////////////////////////////////////////////////////
 // Output color
 ///////////////////////////////////////////////////////////////////////////////
@@ -128,7 +140,47 @@ vec3 calculateDirectIllumiunation(vec3 wo, vec3 n, vec3 base_color)
 
 vec3 calculateIndirectIllumination(vec3 wo, vec3 n, vec3 base_color)
 {
-	return vec3(0.0);
+	vec3 indirect_illum = vec3(0.f);
+
+	// Calculate the world-space position of this fragment on the near plane
+	vec3 nws = vec3(viewInverse * vec4(-n, 0.0f));
+	vec3 dir = nws;
+
+	float theta = acos(max(-1.0f, min(1.0f, dir.y)));
+	float phi = atan(dir.z, dir.x);
+	if(phi < 0.0f)
+	{
+		phi = phi + 2.0f * PI;
+	}
+
+	vec2 lookup = vec2(phi / (2.0 * PI), 1 - theta / PI);
+	indirect_illum = environment_multiplier * texture(irradianceMap, lookup).rgb;
+
+	vec3 diffuse_term = base_color * (1.0f / PI) * indirect_illum;
+
+	vec3 wi = normalize(reflect(-wo, n));
+	vec3 wr = normalize(vec3(viewInverse * vec4(wi, 0.0f)));
+	
+	theta = acos(max(-1.0f, min(1.0f, wr.y)));
+	phi = atan(wr.z, wr.x);
+	if(phi < 0.0f)
+	{
+		phi = phi + 2.0f * PI;
+	}
+	lookup = vec2(phi / (2.0f * PI), 1 - theta / PI);
+
+	float roughness = sqrt(sqrt(2.0f/(material_shininess + 2.0f)));
+	vec3 Li = environment_multiplier * textureLod(reflectionMap, lookup, roughness * 7.0f).rgb;
+	
+	vec3 wh = normalize(wi + wo);
+	float wodotwh = max(0.0f, dot(wo, wh));
+	float F = material_fresnel + (1.0f - material_fresnel) * pow(1.0f - wodotwh, 5.0f);
+
+	vec3 dielectric_term =  F * Li + (1.0f-F) * diffuse_term;
+	vec3 metal_term = F * base_color * Li;
+
+	indirect_illum = material_metalness * metal_term + (1.0f-material_metalness) * dielectric_term;
+	return indirect_illum;
 }
 
 void main()

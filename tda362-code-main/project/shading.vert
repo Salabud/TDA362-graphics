@@ -20,6 +20,9 @@ out vec2 texCoord;
 out vec3 viewSpaceNormal;
 out vec3 viewSpacePosition;
 
+// Shadow mapping
+uniform mat4 lightMatrix;
+out vec4 shadowMapCoord;
 
 void main()
 {
@@ -27,5 +30,6 @@ void main()
 	texCoord = texCoordIn;
 	viewSpaceNormal = (normalMatrix * vec4(normalIn, 0.0)).xyz;
 	viewSpacePosition = (modelViewMatrix * vec4(position, 1.0)).xyz;
-
+	shadowMapCoord = lightMatrix * vec4(viewSpacePosition, 1.f);
 }
+

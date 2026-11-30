@@ -48,6 +48,8 @@ bool g_isMouseDragging = false;
 GLuint shaderProgram;       // Shader for rendering the final image
 GLuint simpleShaderProgram; // Shader used to draw the shadow map
 GLuint backgroundProgram;
+GLuint ssaoInputShaderProgram;
+GLuint ssaoOutputShaderProgram;
 
 ///////////////////////////////////////////////////////////////////////////////
 // Environment
@@ -62,11 +64,37 @@ const std::string envmap_base_name = "001";
 vec3 lightPosition;
 vec3 point_light_color = vec3(1.f, 1.f, 1.f);
 
-float point_light_intensity_multiplier = 10000.0f;
+float point_light_intensity_multiplier = 5000.0f;
+bool useSpotLight = true;
+float innerSpotlightAngle = 17.5f;
+float outerSpotlightAngle = 22.5f;
 
+///////////////////////////////////////////////////////////////////////////////
+// Shadow map
+///////////////////////////////////////////////////////////////////////////////
+enum ClampMode
+{
+	Edge = 1,
+	Border = 2
+};
 
+FboInfo shadowMapFB;
+int shadowMapResolution = 1024;
+int shadowMapClampMode = ClampMode::Edge;
+bool shadowMapClampBorderShadowed = false;
+bool usePolygonOffset = true;
+bool useSoftFalloff = false;
+bool useHardwarePCF = false;
+float polygonOffset_factor = 2.0f;
+float polygonOffset_units = 10.0f;
 
-
+///////////////////////////////////////////////////////////////////////////////
+// SSAO
+///////////////////////////////////////////////////////////////////////////////
+FboInfo ssaoFB;
+int ssaoResolution = 1024;
+int ssaoClampMode = ClampMode::Edge;
+bool ssaoClampBorderShadowed = false;
 
 ///////////////////////////////////////////////////////////////////////////////
 // Camera parameters.
@@ -111,9 +139,19 @@ void loadShaders(bool is_reload)
 	{
 		shaderProgram = shader;
 	}
+
+	shader = labhelper::loadShaderProgram("../project/ssaoInput.vert", "../project/ssaoInput.frag", is_reload);
+	if(shader != 0)
+	{
+		ssaoInputShaderProgram = shader;
+	}
+
+	shader = labhelper::loadShaderProgram("../project/ssaoOutput.vert", "../project/ssaoOutput.frag", is_reload);
+	if(shader != 0)
+	{
+		ssaoOutputShaderProgram = shader;
+	}
 }
-
-
 
 ///////////////////////////////////////////////////////////////////////////////
 /// This function is called once at the start of the program and never again
@@ -149,6 +187,11 @@ void initialize()
 	irradianceMap = labhelper::loadHdrTexture("../scenes/envmaps/" + envmap_base_name + "_irradiance.hdr");
 	reflectionMap = labhelper::loadHdrMipmapTexture(filenames);
 
+	shadowMapFB.resize(shadowMapResolution, shadowMapResolution);
+	ssaoFB.resize(ssaoResolution, ssaoResolution);
+	glBindTexture(GL_TEXTURE_2D, shadowMapFB.depthBuffer);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_FUNC, GL_LEQUAL);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_MODE, GL_COMPARE_REF_TO_TEXTURE);
 
 
 	glEnable(GL_DEPTH_TEST); // enable Z-buffering
@@ -193,12 +236,19 @@ void drawScene(GLuint currentShaderProgram,
 	glUseProgram(currentShaderProgram);
 	// Light source
 	vec4 viewSpaceLightPosition = viewMatrix * vec4(lightPosition, 1.0f);
+	mat4 lightMatrix = translate(vec3(0.5f)) * scale(vec3(0.5f)) * lightProjectionMatrix * lightViewMatrix * inverse(viewMatrix);
+	labhelper::setUniformSlow(currentShaderProgram, "lightMatrix", lightMatrix);
 	labhelper::setUniformSlow(currentShaderProgram, "point_light_color", point_light_color);
 	labhelper::setUniformSlow(currentShaderProgram, "point_light_intensity_multiplier",
 	                          point_light_intensity_multiplier);
 	labhelper::setUniformSlow(currentShaderProgram, "viewSpaceLightPosition", vec3(viewSpaceLightPosition));
 	labhelper::setUniformSlow(currentShaderProgram, "viewSpaceLightDir",
 	                          normalize(vec3(viewMatrix * vec4(-lightPosition, 0.0f))));
+
+	labhelper::setUniformSlow(currentShaderProgram, "useSpotLight", useSpotLight ? 1 : 0);
+	labhelper::setUniformSlow(currentShaderProgram, "useSoftFalloff", useSoftFalloff ? 1 : 0);
+	labhelper::setUniformSlow(currentShaderProgram, "spotInnerAngle", std::cos(radians(innerSpotlightAngle))); 
+	labhelper::setUniformSlow(currentShaderProgram, "spotOuterAngle", std::cos(radians(outerSpotlightAngle)));
 
 
 	// Environment
@@ -269,21 +319,87 @@ void display(void)
 	glBindTexture(GL_TEXTURE_2D, reflectionMap);
 	glActiveTexture(GL_TEXTURE0);
 
+	if(shadowMapFB.width != shadowMapResolution || shadowMapFB.height != shadowMapResolution)
+	{
+		shadowMapFB.resize(shadowMapResolution, shadowMapResolution);
+	}
+	glBindTexture(GL_TEXTURE_2D, shadowMapFB.depthBuffer);
+	if(shadowMapClampMode == ClampMode::Edge)
+	{
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+	}
+	else
+	{
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_BORDER);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_BORDER);
+		vec4 border(shadowMapClampBorderShadowed ? 0.0f : 1.0f);
+		glTexParameterfv(GL_TEXTURE_2D, GL_TEXTURE_BORDER_COLOR, &border.x);
+	}
+	GLint shadowFilter = useHardwarePCF ? GL_LINEAR : GL_NEAREST;
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, shadowFilter);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, shadowFilter);
+	glBindTexture(GL_TEXTURE_2D, 0);
 
+	glBindFramebuffer(GL_FRAMEBUFFER, shadowMapFB.framebufferId);
+	glViewport(0, 0, shadowMapFB.width, shadowMapFB.height);
+	glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+	if(usePolygonOffset)
+	{
+		glEnable(GL_POLYGON_OFFSET_FILL);
+		glPolygonOffset(polygonOffset_factor, polygonOffset_units);
+	}
+	drawScene(simpleShaderProgram, lightViewMatrix, lightProjMatrix, lightViewMatrix, lightProjMatrix);
+	if(usePolygonOffset)
+	{
+		glDisable(GL_POLYGON_OFFSET_FILL);
+	}
+	labhelper::Material& screen = landingpadModel->m_materials[8];
+	screen.m_emission_texture.gl_id = shadowMapFB.colorTextureTargets[0];
 
 	///////////////////////////////////////////////////////////////////////////
-	// Draw from camera
+	// SSAO Pass
 	///////////////////////////////////////////////////////////////////////////
-	glBindFramebuffer(GL_FRAMEBUFFER, 0);
-	glViewport(0, 0, windowWidth, windowHeight);
-	glClearColor(0.2f, 0.2f, 0.8f, 1.0f);
+
+	// bind the SSAO FBO
+	glBindFramebuffer(GL_FRAMEBUFFER, ssaoFB.framebufferId);
+	
+	// set its viewport
+	glViewport(0, 0, ssaoFB.width, ssaoFB.height);
 	glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
-	drawBackground(viewMatrix, projMatrix);
-	drawScene(shaderProgram, viewMatrix, projMatrix, lightViewMatrix, lightProjMatrix);
-	debugDrawLight(viewMatrix, projMatrix, vec3(lightPosition));
+	// call drawScene with the SSAO program
+	drawScene(ssaoInputShaderProgram, viewMatrix, projMatrix, lightViewMatrix, lightProjMatrix);
 
+	
 
+	// restore framebuffer 0 and window viewport
+	glBindFramebuffer(GL_FRAMEBUFFER, 0);
+	glViewport(0, 0, windowWidth, windowHeight);
+
+	// Set false to skip this debug preview and render the normal scene below.
+	const bool showSSAODepthDebug = true;
+	if(showSSAODepthDebug)
+	{
+		glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+		glUseProgram(ssaoOutputShaderProgram);
+		glActiveTexture(GL_TEXTURE0);
+		glBindTexture(GL_TEXTURE_2D, ssaoFB.depthBuffer);
+		glActiveTexture(GL_TEXTURE1);
+		glBindTexture(GL_TEXTURE_2D, ssaoFB.colorTextureTargets[0]);
+		glActiveTexture(GL_TEXTURE0);
+		labhelper::setUniformSlow(ssaoOutputShaderProgram, "inverseProjectionMatrix", inverse(projMatrix));
+		labhelper::drawFullScreenQuad();
+	}
+	else
+	{
+		drawBackground(viewMatrix, projMatrix);
+		glActiveTexture(GL_TEXTURE10);
+		glBindTexture(GL_TEXTURE_2D, shadowMapFB.depthBuffer);
+		glActiveTexture(GL_TEXTURE0);
+		drawScene(shaderProgram, viewMatrix, projMatrix, lightViewMatrix, lightProjMatrix);
+		debugDrawLight(viewMatrix, projMatrix, vec3(lightPosition));
+	}
 
 }
 
@@ -397,6 +513,14 @@ bool handleEvents(void)
 void gui()
 {
 	// ----------------- Set variables --------------------------
+	ImGui::SliderInt("Shadow Map Resolution", &shadowMapResolution, 32, 2048);
+	ImGui::Checkbox("Use polygon offset", &usePolygonOffset);
+	ImGui::SliderFloat("Polygon offset factor", &polygonOffset_factor, 0.0f, 10.0f);
+	ImGui::SliderFloat("Polygon offset units", &polygonOffset_units, 0.0f, 100000.0f);
+	ImGui::RadioButton("Clamp to edge", &shadowMapClampMode, ClampMode::Edge);
+	ImGui::RadioButton("Clamp to border", &shadowMapClampMode, ClampMode::Border);
+	ImGui::Checkbox("Border as shadow", &shadowMapClampBorderShadowed);
+	ImGui::Checkbox("Use hardware PCF", &useHardwarePCF);
 	ImGui::Text("Application average %.3f ms/frame (%.1f FPS)", 1000.0f / ImGui::GetIO().Framerate,
 	            ImGui::GetIO().Framerate);
 	// ----------------------------------------------------------
