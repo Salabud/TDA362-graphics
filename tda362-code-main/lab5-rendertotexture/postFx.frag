@@ -28,6 +28,8 @@ vec4 textureRect(in sampler2D tex, vec2 rectangleCoord)
  */
 vec2 mushrooms(vec2 inCoord);
 
+vec2 mosaic(vec2 inCoord);
+
 /**
  * Samples a region of the frame buffer using gaussian filter weights to blur the image
  * as the kernel width is not that large, it doesnt produce a very large effect. Making it larger
@@ -74,7 +76,7 @@ void main()
 		fragmentColor = vec4(toSepiaTone(blur(mushrooms(gl_FragCoord.xy))), 1.0);
 		break;
 	case 6:
-		fragmentColor = vec4(0.0); // place holder
+		fragmentColor = textureRect(frameBufferTexture, mosaic(gl_FragCoord.xy)); // place holder
 		break;
 	case 7:
 		fragmentColor = vec4(0.0); // place holder
@@ -88,6 +90,9 @@ void main()
 	}
 }
 
+vec2 mosaic(vec2 inCoord){
+	return inCoord - mod(inCoord, 40.0);
+}
 
 vec3 toSepiaTone(vec3 rgbSample)
 {
