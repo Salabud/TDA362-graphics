@@ -100,6 +100,8 @@ int ssaoNumberOfSamples = 32;
 float ssaoSampleRadius = 2.0f;
 bool useSSAO = true;
 bool showSSAOPreview = false;
+const int maxNumberOfSamples = 128;
+vec3 ssaoSamples[maxNumberOfSamples];
 
 ///////////////////////////////////////////////////////////////////////////////
 // Camera parameters.
@@ -169,6 +171,10 @@ void initialize()
 	//		Load Shaders
 	///////////////////////////////////////////////////////////////////////
 	loadShaders(false);
+
+	for(int i = 0; i < maxNumberOfSamples; i++) {
+		ssaoSamples[i] = labhelper::cosineSampleHemisphere() * labhelper::randf();
+	}
 
 	///////////////////////////////////////////////////////////////////////
 	// Load models and set up model matrices
@@ -391,6 +397,7 @@ void display(void)
 		labhelper::setUniformSlow(ssaoOutputShaderProgram, "inverseProjectionMatrix", inverse(projMatrix));
 		labhelper::setUniformSlow(ssaoOutputShaderProgram, "nof_samples", ssaoNumberOfSamples);
 		labhelper::setUniformSlow(ssaoOutputShaderProgram, "hemisphere_radius", ssaoSampleRadius);
+		labhelper::setUniformSlow(ssaoOutputShaderProgram, "samples", maxNumberOfSamples, ssaoSamples);
 		labhelper::drawFullScreenQuad();
 	}
 

@@ -10,6 +10,7 @@ layout(location = 0) out vec4 fragmentColor;
 
 uniform int nof_samples;
 uniform float hemisphere_radius;
+uniform vec3 samples[128];
 
 const float M_PI = 3.1415926538;
 
@@ -96,12 +97,18 @@ void main()
     vec3 vs_tangent = normalize(perpendicular(vs_normal));
     vec3 vs_bitangent = normalize(cross(vs_normal, vs_tangent));
     mat3 tbn = mat3(vs_tangent, vs_bitangent, vs_normal);
+    float theta = randf(vec3(gl_FragCoord.xy, 0.0)).x * 2.0 * M_PI;
+    mat3 rotationZ = mat3(
+        cos(theta),  sin(theta), 0.0,
+       -sin(theta),  cos(theta), 0.0,
+        0.0,         0.0,        1.0
+    );
 
     int num_visible_samples = 0;
     int num_valid_samples = 0;
     for (int i = 0; i < nof_samples; i++) {
         // Project an hemisphere sample onto the local base
-        vec3 s = tbn * sampleHemisphereVolumeCosine(float(i));
+        vec3 s = tbn * rotationZ * samples[i];
 
         // Compute view-space position of sample
         vec3 vs_sample_position = vs_pos + s * hemisphere_radius;
